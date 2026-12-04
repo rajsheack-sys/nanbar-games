@@ -26,24 +26,13 @@ jobs:
       - name: Prepare web files
         run: |
           mkdir -p www
-          cp index.html www/
+          cp *.html www/
 
-      - name: Add Android and sync
+      - name: Add Android, create icons and sync
         run: |
           npx cap add android
+          npx --yes @capacitor/assets generate --android
           npx cap sync android
-
-      - name: Set app icon from icon-only.png
-        run: |
-          command -v convert || sudo apt-get install -y imagemagick
-          RES=android/app/src/main/res
-          declare -A SZ=([mdpi]=48 [hdpi]=72 [xhdpi]=96 [xxhdpi]=144 [xxxhdpi]=192)
-          for d in "${!SZ[@]}"; do
-            s=${SZ[$d]}
-            convert icon-only.png -resize ${s}x${s} $RES/mipmap-$d/ic_launcher.png
-            cp $RES/mipmap-$d/ic_launcher.png $RES/mipmap-$d/ic_launcher_round.png
-          done
-          rm -rf $RES/mipmap-anydpi-v26
 
       - name: Build debug APK
         run: |
@@ -53,5 +42,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: nanbar-games-apk
+          name: nanbar-game-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
