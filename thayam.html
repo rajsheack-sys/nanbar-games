@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="ta">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>தாயம்</title>
+<style>
+body{margin:0;font-family:sans-serif;background:#f5f5f4;color:#222;display:flex;justify-content:center}
+#app{width:100%;max-width:400px;padding:16px;box-sizing:border-box}
+h1{font-size:22px;text-align:center;margin:8px 0 4px}
+p.s{text-align:center;color:#666;font-size:13px;margin:4px 0 12px}
+input,button{font-size:16px;width:100%;box-sizing:border-box;padding:12px;margin:6px 0;border-radius:8px;border:1px solid #ccc}
+button{background:#222;color:#fff;border:0}
+button.s{background:#fff;color:#222;border:1px solid #ccc}
+button:disabled{opacity:.4}
+.row{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #ddd}
+.dot{width:16px;height:16px;border-radius:50%}
+canvas{width:100%;max-width:380px;display:block;margin:8px auto;background:#fff;border-radius:8px;touch-action:none}
+#st{text-align:center;min-height:48px}
+.hide{display:none}
+</style>
+</head>
+<body>
+<div id="app">
+
+<div id="room">
+  <h1>தாயம்</h1>
+  <p class="s">2 முதல் 4 பேர் · தாயம் (1) விழுந்தால்தான் காய் இறங்கும் · 1, 4, 8 விழுந்தால் மீண்டும் உருட்டலாம்</p>
+  <input id="name" placeholder="உங்கள் பெயர்" maxlength="12">
+  <button id="create">புதிய ரூம் உருவாக்கு</button>
+  <p class="s">அல்லது</p>
+  <input id="jcode" placeholder="ரூம் கோடு" maxlength="4" style="text-align:center;letter-spacing:3px">
+  <button id="join" class="s">சேர்</button>
+  <button id="back" class="s">← பின்செல்</button>
+</div>
+
+<div id="lobby" class="hide">
+  <h1>காத்திருப்பு அறை</h1>
+  <p class="s">ரூம் கோடு: <b id="code"></b> (நண்பர்களுக்கு அனுப்புங்கள்)</p>
+  <div id="pl"></div>
+  <button id="start" class="hide">ஆட்டத்தைத் தொடங்கு</button>
+</div>
+
+<div id="game" class="hide">
+  <canvas id="cv" width="360" height="360"></canvas>
+  <div id="st"></div>
+  <button id="dice">🐚 உருட்டு</button>
+  <button id="again" class="hide">மீண்டும் விளையாடு</button>
+</div>
+
+</div>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const COL=['#e53935','#43a047','#fdd835','#1e88e5'];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const show=s=>['room','lobby','game'].forEach(x=>$(x).classList.toggle('hide',x!==s));
+let peer,host,conns=[],isHost=false,me='',S=null,my=-1;
+
+/* பலகை: 32 கட்டங்கள் */
+const N=32,CS=40,P=[];
+for(let i=0;i<9;i++)P.push([i,0]);
+for(let i=1;i<9;i++)P.push([8,i]);
+for(let i=7;i>=0;i--)P.push([i,8]);
+for(let i=7;i>=1;i--)P.push([0,i]);
+const cv=$('cv'),cx=cv.getContext('2d');
+
+function pos(i,t){
+  const p=S.tk[i][t];
+  if(p<0){const b=[[1.5,1.5],[6.5,1.5],[6.5,6.5],[1.5,6.5]][i];return[b[0]+(t%2)*.8-.4,b[1]+(t>>1)*.8-.4]}
+  if(p>=N)return[4.5,4.5];
+  const c=P[(i*8+p)%N];return[c[0]+.5,c[1]+.5];
+}
+function draw(){
+  cx.fillStyle='#fff';cx.fillRect(0,0,360,360);
+  cx.fillStyle='#e8e8e8';cx.fillRect(3*CS,3*CS,3*CS,3*CS);
+  P.forEach(([x,y],a)=>{
+    cx.fillStyle=a%8==0?COL[a/8]:'#fff';cx.fillRect(x*CS,y*CS,CS,CS);
+    cx.strokeStyle='#999';cx.strokeRect(x*CS,y*CS,CS,CS);
+  });
+  const mv=(S.st=='play'&&S.turn==my)?movable(my):[],cnt={};
+  for(let i=0;i<4;i++){
+    if(!S.seats[i])continue;
+    for(let t=0;t<4;t++){
+      const[x,y]=pos(i,t),k=x+','+y,n=cnt[k]||0;cnt[k]=n+1;
+      const px=x*CS+((n%4)-1.5)*(S.tk[i][t]>=N||S.tk[i][t]>=0?4:0),py=y*CS+((n>>2)-1.5)*(S.tk[i][t]>=0?4:0);
+      const hi=i==my&&mv.includes(t);
+      cx.beginPath();cx.arc(px,py,hi?14:12,0,7);
+      cx.fillStyle=COL[i];cx.fill();
+      cx.lineWidth=hi?4:2;cx.strokeStyle=hi?'#000':'#fff';cx.stroke();
+      cx.lineWidth=1;
+    }
+  }
+}
+
+/* விதிகள் (host மட்டும்) */
+const newTk=()=>[0,1,2,3].map(()=>[-1,-1,-1,-1]);
+const newS=()=>({seats:[null,null,null,null],tk:newTk(),turn:0,roll:null,cw:0,st:'lobby',win:-1,msg:''});
+function movable(i){
+  if(S.roll==null)return[];
+  return[0,1,2,3].filter(t=>{const p=S.tk[i][t];return p<0?S.roll==1:p+S.roll<=N});
+}
+function nextTurn(){
+  let n=S.turn;
+  do{n=(n+1)%4}while(!S.seats[n]);
+  S.turn=n;S.roll=null;
+}
+function act(i,m){
+  if(S.st!='play'||S.turn!=i)return;
+  if(m.t=='roll'&&S.roll==null){
+    let u=0;for(let k=0;k<4;k++)u+=Math.random()<.5?1:0;
+    S.cw=u;S.roll=u?u:8;S.msg='';
+    if(!movable(i).length){
+      S.msg='நகர்த்த முடியாது';
+      const tu=S.turn;
+      setTimeout(()=>{if(S.turn==tu&&S.roll!=null&&S.st=='play'){nextTurn();push()}},1200);
+    }
+    push();
+  }else if(m.t=='move'&&movable(i).includes(m.k)){
+    let p=S.tk[i][m.k];p=p<0?0:p+S.roll;S.tk[i][m.k]=p;
+    if(p<N){
+      const a=(i*8+p)%N;
+      if(a%8)for(let j=0;j<4;j++)if(j!=i&&S.seats[j])
+        S.tk[j].forEach((q,u)=>{if(q>=0&&q<N&&(j*8+q)%N==a){S.tk[j][u]=-1;S.msg='வெட்டு! ✂️'}});
+    }
+    if(S.tk[i].every(q=>q==N)){S.st='end';S.win=i;push();return}
+    const ex=[1,4,8].includes(S.roll);S.roll=null;
+    if(!ex)nextTurn();
+    push();
+  }
+}
+
+/* நெட்வொர்க் */
+function push(){conns.forEach(c=>c.open&&c.send({t:'s',S}));got(S)}
+function got(s){S=s;my=S.seats.findIndex(x=>x&&x.id==peer.id);ui()}
+function send(m){isHost?act(my,m):host.send(m)}
+
+function hostMsg(cn,d){
+  if(d.t=='hi'){
+    const i=S.seats.findIndex(x=>!x);
+    if(S.st!='lobby'||i<0){cn.send({t:'full'});return}
+    S.seats[i]={id:cn.peer,name:String(d.n).slice(0,12)};push();return;
+  }
+  const i=S.seats.findIndex(x=>x&&x.id==cn.peer);
+  if(i>=0&&(d.t=='roll'||d.t=='move'))act(i,d);
+}
+function hostClose(cn){
+  conns=conns.filter(x=>x!==cn);
+  const i=S.seats.findIndex(x=>x&&x.id==cn.peer);
+  if(i<0)return;
+  S.seats[i]=null;
+  if(S.st=='play'){
+    const r=S.seats.map((x,j)=>x?j:-1).filter(j=>j>=0);
+    if(r.length<2){S.st='end';S.win=r.length?r[0]:-1}
+    else if(S.turn==i)nextTurn();
+  }
+  push();
+}
+
+/* திரை */
+function ui(){
+  $('pl').innerHTML=S.seats.map((x,i)=>x?
+    '<div class="row"><span class="dot" style="background:'+COL[i]+'"></span>'+esc(x.name)+(i==my?' (நீங்கள்)':'')+'</div>':'').join('');
+  if(S.st=='lobby'){
+    show('lobby');
+    $('start').classList.toggle('hide',!isHost);
+    $('start').disabled=S.seats.filter(x=>x).length<2;
+    return;
+  }
+  show('game');draw();
+  const mt=S.turn==my;let m;
+  if(S.st=='end')m='🏆 '+(S.seats[S.win]?esc(S.seats[S.win].name):'')+' வெற்றி!';
+  else m=(mt?'உங்கள் முறை':esc(S.seats[S.turn].name)+' முறை')+' — '+
+    (S.roll==null?(mt?'சோழிகளை உருட்டுங்கள்':'காத்திருங்கள்'):(mt?'ஒரு காயைத் தொடுங்கள்':'காய் நகர்கிறது'));
+  $('st').innerHTML=m+(S.roll?'<br>'+'🐚'.repeat(S.cw)+'⚪'.repeat(4-S.cw)+' = '+S.roll+(S.roll==1?' (தாயம்)':''):'')+(S.msg?'<br>'+S.msg:'');
+  $('dice').disabled=!(S.st=='play'&&mt&&S.roll==null);
+  $('again').classList.toggle('hide',!(isHost&&S.st=='end'));
+}
+
+$('back').onclick=()=>{location.href='index.html'};
+const getName=()=>{me=$('name').value.trim()||'ஆட்டக்காரர்'};
+
+$('create').onclick=()=>{
+  getName();isHost=true;
+  const c=Math.random().toString(36).slice(2,6).toUpperCase();
+  peer=new Peer('thayam-'+c);
+  peer.on('open',()=>{
+    S=newS();S.seats[0]={id:peer.id,name:me};
+    $('code').textContent=c;push();
+  });
+  peer.on('connection',cn=>{
+    conns.push(cn);
+    cn.on('data',d=>hostMsg(cn,d));
+    cn.on('close',()=>hostClose(cn));
+  });
+  peer.on('error',e=>alert('பிழை: '+e.type));
+};
+
+$('join').onclick=()=>{
+  getName();
+  const c=$('jcode').value.trim().toUpperCase();
+  if(!c){alert('ரூம் கோடை உள்ளிடுங்கள்');return}
+  peer=new Peer();
+  peer.on('open',()=>{
+    host=peer.connect('thayam-'+c);
+    host.on('open',()=>{host.send({t:'hi',n:me});$('code').textContent=c});
+    host.on('data',d=>{
+      if(d.t=='full'){alert('ரூம் நிரம்பிவிட்டது அல்லது ஆட்டம் தொடங்கிவிட்டது');location.reload();return}
+      if(d.t=='s')got(d.S);
+    });
+    host.on('close',()=>{alert('ரூம் மூடப்பட்டது');location.reload()});
+  });
+  peer.on('error',e=>alert('இணைய முடியவில்லை: '+e.type));
+};
+
+$('start').onclick=()=>{
+  S.tk=newTk();S.st='play';S.turn=S.seats.findIndex(x=>x);
+  S.roll=null;S.msg='';push();
+};
+$('again').onclick=()=>{S.st='lobby';S.tk=newTk();S.roll=null;S.msg='';push()};
+$('dice').onclick=()=>{if(S&&S.st=='play'&&S.turn==my&&S.roll==null)send({t:'roll'})};
+
+cv.onpointerdown=e=>{
+  e.preventDefault();
+  if(!S||S.st!='play'||S.turn!=my||S.roll==null)return;
+  const r=cv.getBoundingClientRect(),
+    x=(e.clientX-r.left)*360/r.width,y=(e.clientY-r.top)*360/r.height;
+  let b=-1,bd=1e9;
+  movable(my).forEach(t=>{
+    const[px,py]=pos(my,t),d=(px*CS-x)**2+(py*CS-y)**2;
+    if(d<bd){bd=d;b=t}
+  });
+  if(b>=0&&bd<2500)send({t:'move',k:b});
+};
+</script>
+</body>
+</html>
